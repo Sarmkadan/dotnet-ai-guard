@@ -67,6 +67,24 @@ public sealed partial class AiGuardMiddleware
         return InvokeCoreAsync(context);
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="path"/> equals a prefix or continues it after a '/'
+    /// segment boundary, so "/api/chat" matches "/api/chat/x" but not "/api/chatter". A trailing '/' on a prefix is ignored.
+    /// </summary>
+    private static bool MatchesAnyPrefix(PathString path, IList<string> prefixes)
+    {
+        foreach (var prefix in prefixes)
+        {
+            var trimmed = prefix.TrimEnd('/');
+            if (trimmed.Length == 0 || path.StartsWithSegments(new PathString(trimmed), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private async Task InvokeCoreAsync(HttpContext context)
     {
         var opts = _options.CurrentValue;
@@ -81,24 +99,10 @@ public sealed partial class AiGuardMiddleware
         }
 
         // PathPrefixes filter: if configured, only apply to matching paths
-        if (opts.PathPrefixes.Count > 0)
+        if (opts.PathPrefixes.Count > 0 && !MatchesAnyPrefix(context.Request.Path, opts.PathPrefixes))
         {
-            var path = context.Request.Path.Value ?? string.Empty;
-            var matches = false;
-            foreach (var prefix in opts.PathPrefixes)
-            {
-                if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    matches = true;
-                    break;
-                }
-            }
-
-            if (!matches)
-            {
-                await _next(context);
-                return;
-            }
+            await _next(context);
+            return;
         }
 
         // Only text-like payloads are inspected; binary bodies would be corrupted by UTF-8 decode/re-encode

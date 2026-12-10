@@ -136,6 +136,44 @@ public sealed class AiGuardMiddlewareTests
         Assert.False(context.Items.ContainsKey(AiGuardMiddleware.RedactionItemKey));
     }
 
+    [Theory]
+    [InlineData("/api/chat", "/api/chat")]
+    [InlineData("/api/chat", "/api/chat/")]
+    [InlineData("/api/chat", "/API/Chat/stream")]
+    [InlineData("/api/chat/", "/api/chat")]
+    public async Task PathPrefixFilter_SegmentBoundaryMatch_Inspected(string prefix, string path)
+    {
+        var options = new AiGuardOptions();
+        options.PathPrefixes.Add(prefix);
+
+        var context = await InvokeWithPrefixAsync(options, path);
+
+        Assert.True(context.Items.ContainsKey(AiGuardMiddleware.RedactionItemKey));
+    }
+
+    [Theory]
+    [InlineData("/api/chat", "/api/chatter")]
+    [InlineData("/api/chat", "/api/chatbot-admin")]
+    public async Task PathPrefixFilter_SharedTextWithoutSegmentBoundary_NotInspected(string prefix, string path)
+    {
+        var options = new AiGuardOptions();
+        options.PathPrefixes.Add(prefix);
+
+        var context = await InvokeWithPrefixAsync(options, path);
+
+        Assert.False(context.Items.ContainsKey(AiGuardMiddleware.RedactionItemKey));
+    }
+
+    private static async Task<HttpContext> InvokeWithPrefixAsync(AiGuardOptions options, string path)
+    {
+        var middleware = CreateMiddleware(_ => Task.CompletedTask, options);
+        var context = CreatePostContext("my email is a@b.com", path: path);
+
+        await middleware.InvokeAsync(context);
+
+        return context;
+    }
+
     [Fact]
     public async Task GetRequest_PassedThrough()
     {

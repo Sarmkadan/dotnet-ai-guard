@@ -83,7 +83,7 @@ builder.Services.AddAiGuard(builder.Configuration.GetSection(AiGuardOptions.Sect
 | `OnInjection` | `Block` | `Block` returns `BlockedStatusCode` with `{"error":"prompt_injection_detected"}`. `Flag` continues and stores the verdict. `Sanitize` removes the matched spans and continues. |
 | `RedactCategories` | `All` | `PiiCategory` flags to redact. `None` disables redaction. |
 | `RedactResponses` | `false` | Also redacts PII in response bodies whose Content-Type is `application/json` or `text/*`. |
-| `PathPrefixes` | empty (all paths) | Case-insensitive path prefixes; each must start with `/`. Only `POST`, `PUT` and `PATCH` bodies are inspected. |
+| `PathPrefixes` | empty (all paths) | Case-insensitive path prefixes matched on segment boundaries: `/api/chat` matches `/api/chat` and `/api/chat/...` but not `/api/chatter`. A trailing `/` on a prefix is ignored; each must start with `/`. Only `POST`, `PUT` and `PATCH` bodies are inspected. |
 | `InspectedFields` | empty | JSON paths (for example `messages[*].content`) intended to limit scanning. **Not applied yet:** the middleware currently scans the whole body. |
 | `MaxBodyBytes` | `1048576` (1 MiB) | Bodies larger than this are passed through **unmodified and unscanned**, with a warning logged. Must be greater than 0. |
 | `BlockedStatusCode` | `400` | Status code returned when `OnInjection` is `Block`. Must be in `400-599`. |
