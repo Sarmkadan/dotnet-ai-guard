@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 
 namespace AiGuard;
@@ -36,6 +37,7 @@ public sealed class RuleBasedPromptInjectionDetector : IPromptInjectionDetector
     /// over the normalized copy. Signal spans (<see cref="InjectionSignal.Span"/>) are therefore relative to the
     /// normalized text, not to <paramref name="text"/>; their positions can differ when the input contains
     /// zero-width characters, homoglyphs, compatibility forms or runs of whitespace.
+    /// A rule whose regex times out adds a signal with weight 1 and a null span, so the verdict is an injection.
     /// </remarks>
     /// <param name="text">The text to scan. Must not be <see langword="null"/>.</param>
     /// <param name="cancellationToken">Cancellation token, checked once before scanning.</param>
@@ -52,10 +54,26 @@ public sealed class RuleBasedPromptInjectionDetector : IPromptInjectionDetector
 
         foreach (var rule in _rules)
         {
-            foreach (var signal in rule.Match(normalized))
+            try
             {
-                signals.Add(signal);
-                complement *= 1d - signal.Weight;
+                foreach (var signal in rule.Match(normalized))
+                {
+                    signals.Add(signal);
+                    complement *= 1d - signal.Weight;
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // Fail closed: a rule that cannot finish within its timeout (catastrophic backtracking)
+                // counts as a full-weight injection signal, so the text is never waved through.
+                var timeoutSignal = new InjectionSignal(
+                    rule.RuleId,
+                    $"Rule {rule.RuleId} timed out during regex matching (possible catastrophic backtracking); scored as injection.",
+                    1d,
+                    null);
+
+                signals.Add(timeoutSignal);
+                complement *= 1d - timeoutSignal.Weight;
             }
         }
 

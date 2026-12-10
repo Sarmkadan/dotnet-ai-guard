@@ -377,6 +377,13 @@ value is `None`.
   longer one wins. When two recognizers produce the same span, which category is reported is not specified. With
   `Phone` enabled, a bare 10- or 11-digit value such as a German Steuer-ID, a Bulgarian EGN or an SSN-shaped number is
   reported as `[PHONE_1]`. Use `RedactCategories` without `Phone` if you need `[NATIONALID_1]` for these values.
+- **Regex timeouts fail closed.** Every injection rule and PII pattern, built-in or custom, runs with a 250 ms match
+  timeout. If a rule times out (typically catastrophic backtracking on crafted input), `RuleBasedPromptInjectionDetector`
+  adds an `InjectionSignal` with that rule's id, weight `1.0`, a `null` span and a description naming the timeout, so the
+  verdict is an injection (`IsInjection == true`). If a PII pattern times out, `RegexPiiRedactor` throws
+  `PiiRedactionTimeoutException` (with `Category` and the `RegexMatchTimeoutException` as inner exception). The middleware
+  does not catch it, so the request fails rather than being forwarded with unredacted text. Write custom patterns with
+  bounded quantifiers or `RegexOptions.NonBacktracking`; see [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Methods and content types are limited.** Only `POST`, `PUT` and `PATCH` bodies are inspected. Response redaction
   (`RedactResponses`) covers only `application/json` and `text/*` and buffers the entire response in memory.
 

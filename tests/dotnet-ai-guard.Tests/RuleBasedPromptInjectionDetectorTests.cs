@@ -85,4 +85,30 @@ public class RuleBasedPromptInjectionDetectorTests
         Assert.True(verdict.IsInjection);
         Assert.Equal(0.6d, verdict.Score, 6);
     }
+
+    [Fact]
+    public async Task DetectAsync_CatastrophicCustomRule_TimeoutCountsAsInjection()
+    {
+        var rule = new InjectionRule("INJ-900", "Catastrophic test rule", 0.1d, "^(a+)+$");
+        var detector = new RuleBasedPromptInjectionDetector(
+            new TestOptionsMonitor<AiGuardOptions>(new AiGuardOptions()),
+            [rule]);
+
+        var verdict = await detector.DetectAsync(new string('a', 40) + "!");
+
+        Assert.True(verdict.IsInjection);
+    }
+
+    [Fact]
+    public async Task DetectAsync_CatastrophicCustomRule_TimeoutSignalNamesRuleWithNullSpan()
+    {
+        var rule = new InjectionRule("INJ-900", "Catastrophic test rule", 0.1d, "^(a+)+$");
+        var detector = new RuleBasedPromptInjectionDetector(
+            new TestOptionsMonitor<AiGuardOptions>(new AiGuardOptions()),
+            [rule]);
+
+        var verdict = await detector.DetectAsync(new string('a', 40) + "!");
+
+        Assert.Contains(verdict.Signals, s => s.RuleId == "INJ-900" && s.Weight == 1d && s.Span is null && s.Description.Contains("timed out"));
+    }
 }

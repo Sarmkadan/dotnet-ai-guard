@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace AiGuard.Tests;
 
 public class RegexPiiRedactorTests
@@ -116,5 +118,18 @@ public class RegexPiiRedactorTests
         var result = await CreateRedactor().RedactAsync(text);
 
         Assert.Equal(text, result.RedactedText);
+    }
+
+    [Fact]
+    public async Task RedactAsync_CatastrophicCustomPattern_ThrowsPiiRedactionTimeoutException()
+    {
+        var monitor = new TestOptionsMonitor<AiGuardOptions>(new AiGuardOptions { RedactCategories = PiiCategory.All });
+        var redactor = new RegexPiiRedactor(monitor, [new PiiPattern(PiiCategory.Email, "^(a+)+$")]);
+
+        var ex = await Assert.ThrowsAsync<PiiRedactionTimeoutException>(
+            () => redactor.RedactAsync(new string('a', 40) + "!").AsTask());
+
+        Assert.Equal(PiiCategory.Email, ex.Category);
+        Assert.IsType<RegexMatchTimeoutException>(ex.InnerException);
     }
 }

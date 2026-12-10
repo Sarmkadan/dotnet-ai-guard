@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 
 namespace AiGuard;
@@ -32,6 +33,7 @@ public sealed class RegexPiiRedactor : IPiiRedactor
 
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException"><paramref name="text"/> is <see langword="null"/>. Thrown synchronously, not via the returned task.</exception>
+    /// <exception cref="PiiRedactionTimeoutException">A recognizer exceeded its regex match timeout. Thrown synchronously; the text is not redacted.</exception>
     public ValueTask<RedactionResult> RedactAsync(string text, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -48,7 +50,16 @@ public sealed class RegexPiiRedactor : IPiiRedactor
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            found.AddRange(pattern.Match(text));
+
+            try
+            {
+                found.AddRange(pattern.Match(text));
+            }
+            catch (RegexMatchTimeoutException ex)
+            {
+                // Never forward text that could not be fully scanned: the exception propagates out of the middleware.
+                throw new PiiRedactionTimeoutException(pattern.Category, ex);
+            }
         }
 
         if (found.Count == 0)
