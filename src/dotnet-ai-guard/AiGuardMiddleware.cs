@@ -2,6 +2,8 @@ using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
+using Microsoft.Net.Http.Headers;
 
 namespace AiGuard;
 
@@ -259,9 +261,11 @@ public sealed partial class AiGuardMiddleware
 
     /// <summary>
     /// Invokes the next middleware while intercepting the response body to redact PII.
-    /// When the response Content-Type starts with <c>application/json</c> or <c>text/</c>,
-    /// the body is read as UTF-8, redacted via <see cref="IPiiRedactor"/>, and rewritten
-    /// with an updated Content-Length. Other content types are copied through unchanged.
+    /// When the response Content-Type starts with <c>application/json</c> or <c>text/</c> and Content-Encoding is
+    /// absent or <c>identity</c>, the body is decoded with the Content-Type charset (UTF-8 when absent), redacted
+    /// via <see cref="IPiiRedactor"/>, and re-encoded with the same charset. Any other body, including an encoded
+    /// body or an unknown charset, is copied through byte-for-byte. Content-Length is set only while the response
+    /// has not started.
     /// </summary>
     private async Task InvokeWithResponseRedactionAsync(HttpContext context, AiGuardOptions options)
     {
@@ -273,41 +277,79 @@ public sealed partial class AiGuardMiddleware
         {
             await _next(context);
 
-            buffer.Position = 0;
-
             var contentType = context.Response.ContentType;
             var shouldRedact = contentType is not null &&
                 (contentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) ||
-                 contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase));
+                 contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase)) &&
+                IsIdentityContentEncoding(context.Response.Headers[HeaderNames.ContentEncoding]);
 
-            if (shouldRedact)
+            var encoding = shouldRedact ? ResolveResponseEncoding(contentType) : null;
+            var bytes = buffer.ToArray();
+
+            if (encoding is not null)
             {
-                var responseText = await new StreamReader(buffer, Encoding.UTF8).ReadToEndAsync();
-                var redaction = await _redactor.RedactAsync(responseText, context.RequestAborted);
+                var redaction = await _redactor.RedactAsync(encoding.GetString(bytes), context.RequestAborted);
 
                 if (redaction.HasRedactions)
                 {
                     LogResponsePiiRedacted(redaction.Entities.Count);
-                    var redactedBytes = Encoding.UTF8.GetBytes(redaction.RedactedText);
-                    context.Response.ContentLength = redactedBytes.Length;
-                    await originalBody.WriteAsync(redactedBytes);
-                }
-                else
-                {
-                    context.Response.ContentLength = buffer.Length;
-                    buffer.Position = 0;
-                    await buffer.CopyToAsync(originalBody);
+                    bytes = encoding.GetBytes(redaction.RedactedText);
                 }
             }
-            else
+
+            if (!context.Response.HasStarted)
             {
-                buffer.Position = 0;
-                await buffer.CopyToAsync(originalBody);
+                context.Response.ContentLength = bytes.Length;
             }
+
+            await originalBody.WriteAsync(bytes);
         }
         finally
         {
             context.Response.Body = originalBody;
+        }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when no Content-Encoding coding other than <c>identity</c> is listed.
+    /// An absent or empty header returns <see langword="true"/>.
+    /// </summary>
+    private static bool IsIdentityContentEncoding(StringValues contentEncoding)
+    {
+        foreach (var value in contentEncoding)
+        {
+            foreach (var coding in (value ?? string.Empty).Split(','))
+            {
+                var trimmed = coding.Trim();
+                if (trimmed.Length > 0 && !trimmed.Equals("identity", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Returns the encoding named by the <c>charset</c> parameter of <paramref name="contentType"/>, or UTF-8 when the
+    /// parameter is absent or the Content-Type cannot be parsed. Returns <see langword="null"/> when the named charset
+    /// is not supported, so the caller can pass the body through without decoding it.
+    /// </summary>
+    private static Encoding? ResolveResponseEncoding(string? contentType)
+    {
+        if (!MediaTypeHeaderValue.TryParse(contentType, out var mediaType) || !mediaType.Charset.HasValue)
+        {
+            return Encoding.UTF8;
+        }
+
+        try
+        {
+            return Encoding.GetEncoding(mediaType.Charset.Value.Trim('"'));
+        }
+        catch (ArgumentException)
+        {
+            return null;
         }
     }
 }

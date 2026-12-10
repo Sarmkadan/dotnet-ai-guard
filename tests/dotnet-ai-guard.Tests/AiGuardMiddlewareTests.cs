@@ -284,6 +284,86 @@ public sealed class AiGuardMiddlewareTests
         Assert.Equal("keep this  end", forwarded);
     }
 
+    [Fact]
+    public async Task InvokeAsync_GzipEncodedJsonResponse_BytesUnchanged()
+    {
+        // NoCompression keeps the email as plaintext inside the gzip stream, so a decode-and-redact path would alter the bytes.
+        var payload = Encoding.UTF8.GetBytes("{\"contact\":\"a@b.com\"}");
+        byte[] gzipped;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.NoCompression, leaveOpen: true))
+            {
+                gz.Write(payload);
+            }
+
+            gzipped = ms.ToArray();
+        }
+
+        var middleware = CreateMiddleware(
+            ctx =>
+            {
+                ctx.Response.ContentType = "application/json";
+                ctx.Response.Headers.ContentEncoding = "gzip";
+                return ctx.Response.Body.WriteAsync(gzipped).AsTask();
+            },
+            new AiGuardOptions { RedactResponses = true });
+
+        var context = CreatePostContext("{}");
+
+        await middleware.InvokeAsync(context);
+
+        context.Response.Body.Position = 0;
+        var received = await ReadAllBytesAsync(context.Response.Body);
+        Assert.Equal(gzipped, received);
+        Assert.Equal(gzipped.Length, context.Response.ContentLength);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_Latin1TextResponseWithEmail_RedactedAndCharsetPreserved()
+    {
+        var latin1 = Encoding.Latin1;
+        var text = "Café contact a@b.com";
+        var middleware = CreateMiddleware(
+            ctx =>
+            {
+                ctx.Response.ContentType = "text/plain; charset=iso-8859-1";
+                return ctx.Response.Body.WriteAsync(latin1.GetBytes(text)).AsTask();
+            },
+            new AiGuardOptions { RedactResponses = true });
+
+        var context = CreatePostContext("{}");
+
+        await middleware.InvokeAsync(context);
+
+        context.Response.Body.Position = 0;
+        var received = await ReadAllBytesAsync(context.Response.Body);
+        Assert.Equal("Café contact [EMAIL_1]", latin1.GetString(received));
+        Assert.Equal("text/plain; charset=iso-8859-1", context.Response.ContentType);
+        Assert.Equal(received.Length, context.Response.ContentLength);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_BinaryResponseWithEmail_BytesUnchanged()
+    {
+        byte[] original = [.. Encoding.ASCII.GetBytes("a@b.com"), 0xFF, 0xFE, 0x80, 0xC3, 0x28, 0x00];
+        var middleware = CreateMiddleware(
+            ctx =>
+            {
+                ctx.Response.ContentType = "application/octet-stream";
+                return ctx.Response.Body.WriteAsync(original).AsTask();
+            },
+            new AiGuardOptions { RedactResponses = true });
+
+        var context = CreatePostContext("{}");
+
+        await middleware.InvokeAsync(context);
+
+        context.Response.Body.Position = 0;
+        var received = await ReadAllBytesAsync(context.Response.Body);
+        Assert.Equal(original, received);
+    }
+
     private static async Task<byte[]> ReadAllBytesAsync(Stream stream)
     {
         using var buffer = new MemoryStream();
