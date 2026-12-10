@@ -144,17 +144,8 @@ public sealed partial class AiGuardMiddleware
                     break;
 
                 case GuardAction.Sanitize:
-                    // Spans are relative to the normalized text, so strip them from that same text
-                    // (from end to start to preserve indices).
-                    var sb = new StringBuilder(InjectionTextNormalizer.Normalize(body));
-                    foreach (var signal in verdict.Signals.OrderByDescending(s => s.Span?.Start ?? 0))
-                    {
-                        if (signal.Span is { } span)
-                        {
-                            sb.Remove(span.Start, span.Length);
-                        }
-                    }
-                    body = sb.ToString();
+                    // Spans are relative to the normalized text, so they are removed from that same text.
+                    body = RemoveSpans(InjectionTextNormalizer.Normalize(body), verdict.Signals);
                     context.Items[VerdictItemKey] = verdict;
                     break;
             }
@@ -183,6 +174,63 @@ public sealed partial class AiGuardMiddleware
         {
             await _next(context);
         }
+    }
+
+    /// <summary>
+    /// Removes the spans of <paramref name="signals"/> from <paramref name="normalized"/>. Signals without a span
+    /// are ignored. Spans are sorted, overlapping and adjacent spans are merged, and the merged ranges are removed
+    /// from end to start, so every character is removed at most once regardless of the order or overlap of the input.
+    /// </summary>
+    /// <param name="normalized">The text the spans refer to.</param>
+    /// <param name="signals">Signals whose <see cref="InjectionSignal.Span"/> values index into <paramref name="normalized"/>.</param>
+    /// <returns>The text with the spanned characters removed. Spans outside the text are clamped to it; empty spans are no-ops.</returns>
+    internal static string RemoveSpans(string normalized, IReadOnlyList<InjectionSignal> signals)
+    {
+        var spans = new List<TextSpan>(signals.Count);
+        foreach (var signal in signals)
+        {
+            if (signal.Span is { } span)
+            {
+                spans.Add(span);
+            }
+        }
+
+        spans.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+
+        // Merged, disjoint, ascending ranges as [Start, End).
+        var merged = new List<(int Start, int End)>(spans.Count);
+        foreach (var span in spans)
+        {
+            var start = Math.Clamp(span.Start, 0, normalized.Length);
+            var end = Math.Clamp(span.Start + span.Length, start, normalized.Length);
+
+            if (end == start)
+            {
+                continue;
+            }
+
+            if (merged.Count > 0 && start <= merged[^1].End)
+            {
+                merged[^1] = (merged[^1].Start, Math.Max(merged[^1].End, end));
+            }
+            else
+            {
+                merged.Add((start, end));
+            }
+        }
+
+        if (merged.Count == 0)
+        {
+            return normalized;
+        }
+
+        var sb = new StringBuilder(normalized);
+        for (var i = merged.Count - 1; i >= 0; i--)
+        {
+            sb.Remove(merged[i].Start, merged[i].End - merged[i].Start);
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>

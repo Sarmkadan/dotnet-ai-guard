@@ -225,6 +225,27 @@ public sealed class AiGuardMiddlewareTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => middleware.InvokeAsync(context));
     }
 
+    [Fact]
+    public async Task InvokeAsync_OverlappingDefaultRulesWithSanitize_Returns200AndRemovesBothSpans()
+    {
+        // INJ-007 (base64-looking run) matches the whole blob; INJ-005 (jailbreak) matches a span inside it.
+        var blob = new string('A', 30) + "+jailbreak+" + new string('B', 30);
+        string? forwarded = null;
+        var middleware = CreateMiddleware(
+            async ctx => forwarded = await new StreamReader(ctx.Request.Body).ReadToEndAsync(),
+            new AiGuardOptions { OnInjection = GuardAction.Sanitize });
+
+        var context = CreatePostContext($"keep this {blob} end");
+
+        await middleware.InvokeAsync(context);
+
+        var verdict = Assert.IsType<InjectionVerdict>(context.Items[AiGuardMiddleware.VerdictItemKey]);
+        Assert.Contains(verdict.Signals, s => s.RuleId == "INJ-005");
+        Assert.Contains(verdict.Signals, s => s.RuleId == "INJ-007");
+        Assert.Equal(200, context.Response.StatusCode);
+        Assert.Equal("keep this  end", forwarded);
+    }
+
     private static async Task<byte[]> ReadAllBytesAsync(Stream stream)
     {
         using var buffer = new MemoryStream();
