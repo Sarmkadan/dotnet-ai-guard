@@ -101,23 +101,25 @@ public sealed partial class AiGuardMiddleware
             }
         }
 
-        // Buffer the request body
-        context.Request.EnableBuffering();
-        using var reader = new StreamReader(context.Request.Body, Encoding.UTF8, leaveOpen: true);
-        var body = await reader.ReadToEndAsync();
-
-        if (string.IsNullOrEmpty(body))
+        // Only text-like payloads are inspected; binary bodies would be corrupted by UTF-8 decode/re-encode
+        if (!IsInspectableContentType(context.Request.ContentType))
         {
-            context.Request.Body.Position = 0;
             await _next(context);
             return;
         }
 
-        // Check body size limit
-        if (Encoding.UTF8.GetByteCount(body) > opts.MaxBodyBytes)
+        // Buffer the request body up to MaxBodyBytes; RequestBodyReader rewinds the stream when it returns null
+        var body = await RequestBodyReader.ReadAsync(context.Request, opts.MaxBodyBytes, context.RequestAborted);
+
+        if (body is null)
         {
             LogBodyTooLarge(opts.MaxBodyBytes);
-            context.Request.Body.Position = 0;
+            await _next(context);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(body))
+        {
             await _next(context);
             return;
         }
@@ -171,9 +173,7 @@ public sealed partial class AiGuardMiddleware
         }
 
         // Replace the request body with the processed version
-        var newBody = Encoding.UTF8.GetBytes(body);
-        context.Request.Body = new MemoryStream(newBody);
-        context.Request.ContentLength = newBody.Length;
+        RequestBodyReader.ReplaceBody(context.Request, body);
 
         if (opts.RedactResponses && opts.RedactCategories != PiiCategory.None)
         {
@@ -183,6 +183,26 @@ public sealed partial class AiGuardMiddleware
         {
             await _next(context);
         }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the media type (ignoring parameters such as <c>charset</c>) is
+    /// <c>application/json</c>, <c>application/x-www-form-urlencoded</c>, or any <c>text/*</c> type.
+    /// A missing or unparseable Content-Type returns <see langword="false"/>.
+    /// </summary>
+    private static bool IsInspectableContentType(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            return false;
+        }
+
+        var separator = contentType.IndexOf(';');
+        var mediaType = (separator >= 0 ? contentType.AsSpan(0, separator) : contentType.AsSpan()).Trim();
+
+        return mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) ||
+               mediaType.Equals("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) ||
+               mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

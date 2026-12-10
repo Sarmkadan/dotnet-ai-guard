@@ -153,4 +153,82 @@ public sealed class AiGuardMiddlewareTests
         Assert.False(context.Items.ContainsKey(AiGuardMiddleware.VerdictItemKey));
         Assert.False(context.Items.ContainsKey(AiGuardMiddleware.RedactionItemKey));
     }
+
+    [Fact]
+    public async Task InvokeAsync_OversizedBodyWithContentLength_PassesThroughByteForByte()
+    {
+        const string body = "{\"prompt\":\"my email is a@b.com\"}";
+        byte[]? received = null;
+        var middleware = CreateMiddleware(
+            async ctx => received = await ReadAllBytesAsync(ctx.Request.Body),
+            new AiGuardOptions { MaxBodyBytes = 8 });
+
+        var context = CreatePostContext(body);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(Encoding.UTF8.GetBytes(body), received);
+        Assert.False(context.Items.ContainsKey(AiGuardMiddleware.RedactionItemKey));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_OversizedBodyWithoutContentLength_PassesThroughByteForByte()
+    {
+        const string body = "{\"prompt\":\"my email is a@b.com\"}";
+        byte[]? received = null;
+        var middleware = CreateMiddleware(
+            async ctx => received = await ReadAllBytesAsync(ctx.Request.Body),
+            new AiGuardOptions { MaxBodyBytes = 8 });
+
+        var context = CreatePostContext(body);
+        context.Request.ContentLength = null;
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(Encoding.UTF8.GetBytes(body), received);
+        Assert.False(context.Items.ContainsKey(AiGuardMiddleware.RedactionItemKey));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_BinaryOctetStreamBody_BodyUnchanged()
+    {
+        byte[] original = [.. Encoding.ASCII.GetBytes("a@b.com"), 0xFF, 0xFE, 0x80, 0xC3, 0x28, 0x00];
+        byte[]? received = null;
+        var middleware = CreateMiddleware(
+            async ctx => received = await ReadAllBytesAsync(ctx.Request.Body));
+
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Post;
+        context.Request.Path = "/api/upload";
+        context.Request.ContentType = "application/octet-stream";
+        context.Request.Body = new MemoryStream(original);
+        context.Request.ContentLength = original.Length;
+        context.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(original, received);
+        Assert.False(context.Items.ContainsKey(AiGuardMiddleware.RedactionItemKey));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_RequestAborted_ThrowsOperationCanceledException()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var middleware = CreateMiddleware(_ => Task.CompletedTask);
+
+        var context = CreatePostContext("my email is a@b.com");
+        context.RequestAborted = cts.Token;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => middleware.InvokeAsync(context));
+    }
+
+    private static async Task<byte[]> ReadAllBytesAsync(Stream stream)
+    {
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer);
+        return buffer.ToArray();
+    }
 }

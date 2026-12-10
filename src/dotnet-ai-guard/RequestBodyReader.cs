@@ -15,7 +15,7 @@ internal static class RequestBodyReader
     /// The body stream is rewound to the start before returning, so downstream middleware can read it again.
     /// </summary>
     /// <param name="request">The request whose body is read.</param>
-    /// <param name="maxBodyBytes">Upper bound for the body, in characters read from the stream.</param>
+    /// <param name="maxBodyBytes">Upper bound for the body, in bytes of the raw (undecoded) payload.</param>
     /// <param name="ct">Token used to cancel the read.</param>
     /// <returns>The body text, or <c>null</c> when the declared or actual body exceeds <paramref name="maxBodyBytes"/>.</returns>
     public static async Task<string?> ReadAsync(HttpRequest request, long maxBodyBytes, CancellationToken ct)
@@ -30,26 +30,26 @@ internal static class RequestBodyReader
         }
 
         var limit = maxBodyBytes + 1;
-        var builder = new StringBuilder();
-        var buffer = new char[(int)Math.Min(_chunkSize, limit)];
+        using var bytes = new MemoryStream();
+        var buffer = new byte[(int)Math.Min(_chunkSize, limit)];
 
         try
         {
-            using var reader = new StreamReader(request.Body, Encoding.UTF8, leaveOpen: true);
-
-            while (builder.Length < limit)
+            while (bytes.Length < limit)
             {
-                var room = (int)Math.Min(buffer.Length, limit - builder.Length);
-                var read = await reader.ReadAsync(buffer.AsMemory(0, room), ct);
+                var room = (int)Math.Min(buffer.Length, limit - bytes.Length);
+                var read = await request.Body.ReadAsync(buffer.AsMemory(0, room), ct);
                 if (read == 0)
                 {
                     break;
                 }
 
-                builder.Append(buffer, 0, read);
+                bytes.Write(buffer, 0, read);
             }
 
-            return builder.Length > maxBodyBytes ? null : builder.ToString();
+            return bytes.Length > maxBodyBytes
+                ? null
+                : Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length);
         }
         finally
         {
