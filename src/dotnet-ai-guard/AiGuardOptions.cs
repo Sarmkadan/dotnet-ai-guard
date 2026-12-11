@@ -37,7 +37,8 @@ public sealed class AiGuardOptions
     public IList<string> PathPrefixes { get; } = new List<string>();
 
     /// <summary>
-    /// JSON property names (dot-separated paths) whose values are inspected. Empty means the whole body is scanned as text.
+    /// JSON property names (dot-separated paths) whose values are inspected. Applies to <c>application/json</c> bodies only.
+    /// Empty, a non-JSON body, invalid JSON, or JSON with no matching string falls back to scanning the whole body as text.
     /// </summary>
     public IList<string> InspectedFields { get; } = new List<string>();
 

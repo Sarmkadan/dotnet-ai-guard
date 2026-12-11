@@ -130,42 +130,61 @@ public sealed partial class AiGuardMiddleware
             return;
         }
 
-        // Prompt injection detection
-        var verdict = await _detector.DetectAsync(body, context.RequestAborted);
+        // InspectedFields applies only to JSON bodies. Invalid JSON, or JSON with no selected string, yields no values
+        // (JsonFieldExtractor.Extract returns an empty list) and falls back to scanning the whole body.
+        IReadOnlyList<string> inspectedValues = opts.InspectedFields.Count > 0 && IsJsonContentType(context.Request.ContentType)
+            ? JsonFieldExtractor.Extract(body, opts.InspectedFields)
+            : [];
 
-        if (verdict.IsInjection)
+        if (inspectedValues.Count > 0)
         {
-            LogInjectionDetected(verdict.Score, string.Join(", ", verdict.Signals.Select(s => s.RuleId)));
-
-            switch (opts.OnInjection)
+            var rewritten = await InspectJsonFieldsAsync(context, body, inspectedValues, opts);
+            if (rewritten is null)
             {
-                case GuardAction.Block:
-                    context.Response.StatusCode = opts.BlockedStatusCode;
-                    context.Response.ContentType = "application/json";
-                    await context.Response.WriteAsync("{\"error\":\"prompt_injection_detected\"}");
-                    return;
-
-                case GuardAction.Flag:
-                    context.Items[VerdictItemKey] = verdict;
-                    break;
-
-                case GuardAction.Sanitize:
-                    // Spans are relative to the normalized text, so they are removed from that same text.
-                    body = RemoveSpans(InjectionTextNormalizer.Normalize(body), verdict.Signals);
-                    context.Items[VerdictItemKey] = verdict;
-                    break;
+                return;
             }
-        }
 
-        // PII redaction
-        if (opts.RedactCategories != PiiCategory.None)
+            body = rewritten;
+        }
+        else
         {
-            var redaction = await _redactor.RedactAsync(body, context.RequestAborted);
-            if (redaction.HasRedactions)
+            // Prompt injection detection
+            var verdict = await _detector.DetectAsync(body, context.RequestAborted);
+
+            if (verdict.IsInjection)
             {
-                body = redaction.RedactedText;
-                context.Items[RedactionItemKey] = redaction;
-                LogPiiRedacted(redaction.Entities.Count);
+                LogInjectionDetected(verdict.Score, string.Join(", ", verdict.Signals.Select(s => s.RuleId)));
+
+                switch (opts.OnInjection)
+                {
+                    case GuardAction.Block:
+                        context.Response.StatusCode = opts.BlockedStatusCode;
+                        context.Response.ContentType = "application/json";
+                        await context.Response.WriteAsync("{\"error\":\"prompt_injection_detected\"}");
+                        return;
+
+                    case GuardAction.Flag:
+                        context.Items[VerdictItemKey] = verdict;
+                        break;
+
+                    case GuardAction.Sanitize:
+                        // Spans are relative to the normalized text, so they are removed from that same text.
+                        body = RemoveSpans(InjectionTextNormalizer.Normalize(body), verdict.Signals);
+                        context.Items[VerdictItemKey] = verdict;
+                        break;
+                }
+            }
+
+            // PII redaction
+            if (opts.RedactCategories != PiiCategory.None)
+            {
+                var redaction = await _redactor.RedactAsync(body, context.RequestAborted);
+                if (redaction.HasRedactions)
+                {
+                    body = redaction.RedactedText;
+                    context.Items[RedactionItemKey] = redaction;
+                    LogPiiRedacted(redaction.Entities.Count);
+                }
             }
         }
 
@@ -180,6 +199,129 @@ public sealed partial class AiGuardMiddleware
         {
             await _next(context);
         }
+    }
+
+    /// <summary>
+    /// Runs detection, sanitization and PII redaction over the strings selected by <see cref="AiGuardOptions.InspectedFields"/>
+    /// and returns the body with only those strings rewritten. Each string is scanned on its own. The field verdicts are
+    /// combined by noisy-OR over all fields, so independent weak signals in different fields add up; a request is an
+    /// injection when the combined score reaches <see cref="AiGuardOptions.InjectionThreshold"/>. Spans in the verdict and
+    /// in the stored redaction result index into the individual field value, not into the body.
+    /// </summary>
+    /// <param name="context">The current HTTP context; receives the response when the request is blocked.</param>
+    /// <param name="body">The raw JSON body, as read from the request.</param>
+    /// <param name="inspected">The selected string values, in the order <see cref="JsonFieldExtractor.Rewrite"/> visits them.</param>
+    /// <param name="opts">The options snapshot for this request.</param>
+    /// <returns>
+    /// The body with the changed fields replaced, or <paramref name="body"/> when no field changed. Returns
+    /// <see langword="null"/> when the request was blocked and the response has been written.
+    /// </returns>
+    private async Task<string?> InspectJsonFieldsAsync(
+        HttpContext context,
+        string body,
+        IReadOnlyList<string> inspected,
+        AiGuardOptions opts)
+    {
+        var ct = context.RequestAborted;
+        var fieldVerdicts = new InjectionVerdict[inspected.Count];
+        var signals = new List<InjectionSignal>();
+        var complement = 1d;
+
+        for (var i = 0; i < inspected.Count; i++)
+        {
+            fieldVerdicts[i] = await _detector.DetectAsync(inspected[i], ct);
+            signals.AddRange(fieldVerdicts[i].Signals);
+            complement *= 1d - fieldVerdicts[i].Score;
+        }
+
+        var score = Math.Clamp(1d - complement, 0d, 1d);
+        var verdict = new InjectionVerdict(signals.Count > 0 && score >= opts.InjectionThreshold, score, signals);
+        var values = inspected.ToArray();
+
+        if (verdict.IsInjection)
+        {
+            LogInjectionDetected(verdict.Score, string.Join(", ", signals.Select(s => s.RuleId)));
+
+            switch (opts.OnInjection)
+            {
+                case GuardAction.Block:
+                    context.Response.StatusCode = opts.BlockedStatusCode;
+                    context.Response.ContentType = "application/json";
+                    await context.Response.WriteAsync("{\"error\":\"prompt_injection_detected\"}");
+                    return null;
+
+                case GuardAction.Flag:
+                    context.Items[VerdictItemKey] = verdict;
+                    break;
+
+                case GuardAction.Sanitize:
+                    // Only fields that matched are sanitized; each field's spans index into its own normalized text.
+                    for (var i = 0; i < values.Length; i++)
+                    {
+                        if (fieldVerdicts[i].Signals.Count > 0)
+                        {
+                            values[i] = RemoveSpans(InjectionTextNormalizer.Normalize(values[i]), fieldVerdicts[i].Signals);
+                        }
+                    }
+
+                    context.Items[VerdictItemKey] = verdict;
+                    break;
+            }
+        }
+
+        var entities = new List<PiiEntity>();
+        if (opts.RedactCategories != PiiCategory.None)
+        {
+            for (var i = 0; i < values.Length; i++)
+            {
+                var redaction = await _redactor.RedactAsync(values[i], ct);
+                if (redaction.HasRedactions)
+                {
+                    values[i] = redaction.RedactedText;
+                    entities.AddRange(redaction.Entities);
+                }
+            }
+        }
+
+        var changed = false;
+        for (var i = 0; i < values.Length && !changed; i++)
+        {
+            changed = !string.Equals(values[i], inspected[i], StringComparison.Ordinal);
+        }
+
+        if (!changed)
+        {
+            return body;
+        }
+
+        // JsonFieldExtractor.Extract and Rewrite visit the same sites in the same order, so the counter lines up
+        // each replacement with the value it was computed from. The body is already valid JSON, so Rewrite cannot throw.
+        var next = 0;
+        var rewritten = JsonFieldExtractor.Rewrite(body, opts.InspectedFields, _ => values[next++]);
+
+        if (entities.Count > 0)
+        {
+            context.Items[RedactionItemKey] = new RedactionResult(rewritten, entities);
+            LogPiiRedacted(entities.Count);
+        }
+
+        return rewritten;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the media type (ignoring parameters such as <c>charset</c>) is <c>application/json</c>.
+    /// </summary>
+    private static bool IsJsonContentType(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            return false;
+        }
+
+        var separator = contentType.IndexOf(';');
+        var mediaType = (separator >= 0 ? contentType.AsSpan(0, separator) : contentType.AsSpan()).Trim();
+
+        return mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

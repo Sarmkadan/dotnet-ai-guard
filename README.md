@@ -84,7 +84,7 @@ builder.Services.AddAiGuard(builder.Configuration.GetSection(AiGuardOptions.Sect
 | `RedactCategories` | `All` | `PiiCategory` flags to redact. `None` disables redaction. |
 | `RedactResponses` | `false` | Also redacts PII in response bodies whose Content-Type is `application/json` or `text/*`. |
 | `PathPrefixes` | empty (all paths) | Case-insensitive path prefixes matched on segment boundaries: `/api/chat` matches `/api/chat` and `/api/chat/...` but not `/api/chatter`. A trailing `/` on a prefix is ignored; each must start with `/`. Only `POST`, `PUT` and `PATCH` bodies are inspected. |
-| `InspectedFields` | empty | JSON paths (for example `messages[*].content`) intended to limit scanning. **Not applied yet:** the middleware currently scans the whole body. |
+| `InspectedFields` | empty | Dot-separated JSON paths, for example `messages[*].content`; `[*]` iterates an array. Applies to `application/json` bodies. Each selected string is scanned on its own and the scores are combined with a noisy-OR across all selected strings; a request is an injection when the combined score reaches `InjectionThreshold`. `Sanitize` and PII redaction change only the selected strings, so keys and other values are kept. Invalid JSON, or JSON with no selected string, is scanned as a whole body instead, so it is never forwarded unscanned. Verdict spans and the stored `RedactionResult` spans index into each string value, not the body, so `PlaceholderRehydrator` cannot be applied to them against the body. |
 | `MaxBodyBytes` | `1048576` (1 MiB) | Bodies larger than this are passed through **unmodified and unscanned**, with a warning logged. Must be greater than 0. |
 | `BlockedStatusCode` | `400` | Status code returned when `OnInjection` is `Block`. Must be in `400-599`. |
 
@@ -369,8 +369,8 @@ value is `None`.
 - **Oversized bodies pass through.** A request body larger than `MaxBodyBytes` (UTF-8 bytes, default 1 MiB) is
   forwarded unmodified and unscanned, with a warning logged. Raise the limit only if you accept buffering that much
   in memory, and enforce a smaller request-size limit at the server or proxy if you need a hard cap.
-- **Whole body is scanned.** `InspectedFields` is not applied yet, so JSON keys and metadata are scanned along with
-  message content. This can produce false positives and redact PII that is outside the prompt.
+- **Whole body is scanned unless `InspectedFields` selects strings.** With `InspectedFields` empty, or for non-JSON bodies, JSON keys and
+  metadata are scanned along with message content. This can produce false positives and redact PII that is outside the prompt.
 - **`Sanitize` changes more than the matches.** The forwarded body is the normalized text with matched spans removed,
   so NFKC folding, zero-width removal and whitespace collapsing also apply to the whole body.
 - **Overlapping PII matches resolve by position, not by category.** The earlier match wins; for equal starts the
