@@ -147,36 +147,70 @@ internal static class JsonFieldExtractor
         return parsed;
     }
 
+    /// <summary>
+    /// Reports whether <paramref name="path"/> is well-formed, without throwing. Accepts exactly the paths that
+    /// <see cref="Extract"/> and <see cref="Rewrite"/> accept.
+    /// </summary>
+    /// <param name="path">The dot-separated path to check.</param>
+    /// <param name="error">When this returns <see langword="false"/>, a description of the first problem; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> when the path is well-formed; otherwise <see langword="false"/>.</returns>
+    public static bool TryParsePath(string path, out string? error)
+    {
+        if (path is null)
+        {
+            error = "Path must not be null.";
+            return false;
+        }
+
+        return TryTokenize(path, out _, out error);
+    }
+
     private static List<PathToken> ParsePath(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        var tokens = new List<PathToken>();
+        if (!TryTokenize(path, out var tokens, out var error))
+        {
+            throw new ArgumentException(error, nameof(path));
+        }
+
+        return tokens!;
+    }
+
+    private static bool TryTokenize(string path, out List<PathToken>? tokens, out string? error)
+    {
+        var parsed = new List<PathToken>();
         foreach (var segment in path.Split('.'))
         {
             var bracket = segment.IndexOf('[', StringComparison.Ordinal);
             var name = bracket < 0 ? segment : segment[..bracket];
             if (name.Length == 0)
             {
-                throw new ArgumentException($"Path '{path}' contains an empty property name.", nameof(path));
+                tokens = null;
+                error = $"Path '{path}' contains an empty property name.";
+                return false;
             }
 
-            tokens.Add(new PathToken(name));
+            parsed.Add(new PathToken(name));
 
             var rest = bracket < 0 ? string.Empty : segment[bracket..];
             while (rest.Length > 0)
             {
                 if (!rest.StartsWith(Wildcard, StringComparison.Ordinal))
                 {
-                    throw new ArgumentException($"Path '{path}' has an invalid segment '{segment}'; only [*] is supported.", nameof(path));
+                    tokens = null;
+                    error = $"Path '{path}' has an invalid segment '{segment}'; only [*] is supported.";
+                    return false;
                 }
 
-                tokens.Add(new PathToken(null));
+                parsed.Add(new PathToken(null));
                 rest = rest[Wildcard.Length..];
             }
         }
 
-        return tokens;
+        tokens = parsed;
+        error = null;
+        return true;
     }
 
     /// <summary>One step of a parsed path: a property name, or a wildcard when <see cref="Property"/> is null.</summary>

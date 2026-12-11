@@ -48,6 +48,19 @@ public sealed class AiGuardOptionsValidator : IValidateOptions<AiGuardOptions>
             }
         }
 
+        for (var i = 0; i < options.InspectedFields.Count; i++)
+        {
+            var field = options.InspectedFields[i];
+            if (string.IsNullOrWhiteSpace(field))
+            {
+                failures.Add($"InspectedFields[{i}] must not be null or whitespace.");
+            }
+            else if (!JsonFieldExtractor.TryParsePath(field, out var error))
+            {
+                failures.Add($"InspectedFields[{i}] '{field}' is not a valid path: {error}");
+            }
+        }
+
         return failures.Count == 0
             ? ValidateOptionsResult.Success
             : ValidateOptionsResult.Fail(failures);

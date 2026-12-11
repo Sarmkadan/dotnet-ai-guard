@@ -56,4 +56,39 @@ public class JsonFieldExtractorTests
         Assert.Equal("user", messages[1]!["role"]!.GetValue<string>());
         Assert.Equal(2, messages.Count);
     }
+
+    [Theory]
+    [InlineData("prompt")]
+    [InlineData("messages[*].content")]
+    [InlineData("a[*][*].b")]
+    public void TryParsePath_WellFormedPath_ReturnsTrueWithoutError(string path)
+    {
+        var ok = JsonFieldExtractor.TryParsePath(path, out var error);
+
+        Assert.True(ok);
+        Assert.Null(error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("a..b")]
+    [InlineData("messages[0].content")]
+    [InlineData("a[*")]
+    [InlineData("[*]")]
+    public void TryParsePath_MalformedPath_ReturnsFalseWithError(string path)
+    {
+        var ok = JsonFieldExtractor.TryParsePath(path, out var error);
+
+        Assert.False(ok);
+        Assert.False(string.IsNullOrEmpty(error));
+    }
+
+    [Fact]
+    public void TryParsePath_NullPath_ReturnsFalseWithoutThrowing()
+    {
+        var ok = JsonFieldExtractor.TryParsePath(null!, out var error);
+
+        Assert.False(ok);
+        Assert.NotNull(error);
+    }
 }

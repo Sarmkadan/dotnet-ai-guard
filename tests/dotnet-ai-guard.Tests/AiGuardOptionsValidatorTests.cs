@@ -83,6 +83,60 @@ public class AiGuardOptionsValidatorTests
         Assert.Contains("PathPrefixes[0]", result.FailureMessage);
     }
 
+    [Theory]
+    [InlineData("prompt")]
+    [InlineData("messages[*].content")]
+    [InlineData("a[*][*].b")]
+    public void Validate_InspectedFieldValidPath_Succeeds(string field)
+    {
+        var options = new AiGuardOptions();
+        options.InspectedFields.Add(field);
+
+        var result = Validate(options);
+
+        Assert.True(result.Succeeded);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("a..b")]
+    [InlineData("messages[0].content")]
+    [InlineData("a[*")]
+    public void Validate_InspectedFieldInvalidPath_Fails(string field)
+    {
+        var options = new AiGuardOptions();
+        options.InspectedFields.Add(field);
+
+        var result = Validate(options);
+
+        Assert.True(result.Failed);
+        Assert.Contains("InspectedFields[0]", result.FailureMessage);
+    }
+
+    [Fact]
+    public void Validate_InspectedFieldNull_Fails()
+    {
+        var options = new AiGuardOptions();
+        options.InspectedFields.Add(null!);
+
+        var result = Validate(options);
+
+        Assert.True(result.Failed);
+        Assert.Contains("InspectedFields[0]", result.FailureMessage);
+    }
+
+    [Fact]
+    public void Validate_InspectedFieldWhitespace_Fails()
+    {
+        var options = new AiGuardOptions();
+        options.InspectedFields.Add("  ");
+
+        var result = Validate(options);
+
+        Assert.True(result.Failed);
+        Assert.Contains("InspectedFields[0]", result.FailureMessage);
+    }
+
     [Fact]
     public void Validate_MultipleViolations_ReportsEveryFailure()
     {
