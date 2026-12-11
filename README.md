@@ -152,8 +152,11 @@ Rule ids are stable and are never renumbered. All patterns are case-insensitive.
 rules written against plain ASCII:
 
 1. Unicode NFKC normalization. This also folds fullwidth Latin letters to ASCII.
-2. Removal of zero-width characters: U+200B, U+200C, U+200D and U+FEFF.
-3. Replacement of Cyrillic look-alikes (`а е о р с х` and their uppercase forms) with Latin letters.
+2. Removal of format characters (Unicode category Cf): zero-width characters (U+200B-U+200F, U+FEFF), soft hyphen
+   (U+00AD), word joiner and invisible operators (U+2060-U+2064), Mongolian vowel separator (U+180E), bidi controls
+   (U+202A-U+202E, U+2066-U+2069), and combining grapheme joiner (U+034F).
+3. Replacement of Cyrillic and Greek look-alikes with Latin letters. Cyrillic: `а е о р с х і ј` and their uppercase
+   forms. Greek: `α ε ι ο ρ` and the uppercase letters that look like Latin ones (`Α Β Ε Ζ Η Ι Κ Μ Ν Ο Ρ Τ Υ Χ`).
 4. Collapsing of every run of whitespace into a single space.
 
 Signal spans index into the **normalized** text, not the original, and the normalized text is generally not the
@@ -363,7 +366,7 @@ value is `None`.
   Paraphrases, obfuscation beyond the normalizer's steps (see [How detection works](#how-detection-works)) and
   attacks that do not use the listed phrases are missed. The threshold is not calibrated against a corpus.
 - **English-centric.** The built-in injection rules are English phrases. A German or Ukrainian injection passes
-  unless you add rules for that language. The normalizer folds Cyrillic homoglyphs to Latin letters but does not translate.
+  unless you add rules for that language. The normalizer folds Cyrillic and Greek homoglyphs to Latin letters but does not translate.
 - **Person names are not detected by default.** `PiiCategory.PersonName` is part of `All`, but no built-in pattern
   targets it. Only a custom `PiiPattern` or a custom `IPiiRedactor` produces `PersonName` entities.
 - **Oversized bodies pass through.** A request body larger than `MaxBodyBytes` (UTF-8 bytes, default 1 MiB) is
@@ -372,7 +375,7 @@ value is `None`.
 - **Whole body is scanned unless `InspectedFields` selects strings.** With `InspectedFields` empty, or for non-JSON bodies, JSON keys and
   metadata are scanned along with message content. This can produce false positives and redact PII that is outside the prompt.
 - **`Sanitize` changes more than the matches.** The forwarded body is the normalized text with matched spans removed,
-  so NFKC folding, zero-width removal and whitespace collapsing also apply to the whole body.
+  so NFKC folding, format-character removal and whitespace collapsing also apply to the whole body.
 - **Overlapping PII matches resolve by position, not by category.** The earlier match wins; for equal starts the
   longer one wins. When two recognizers produce the same span, which category is reported is not specified. With
   `Phone` enabled, a bare 10- or 11-digit value such as a German Steuer-ID, a Bulgarian EGN or an SSN-shaped number is
