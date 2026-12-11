@@ -68,7 +68,21 @@ Or bind from `appsettings.json`:
     "PathPrefixes": ["/api/chat"],
     "InspectedFields": [],
     "MaxBodyBytes": 1048576,
-    "BlockedStatusCode": 400
+    "BlockedStatusCode": 400,
+    "CustomRules": [
+      {
+        "RuleId": "INJ-900",
+        "Description": "Internal jailbreak phrase",
+        "Weight": 0.8,
+        "Pattern": "\\bopen\\s+sesame\\b"
+      }
+    ],
+    "CustomPiiPatterns": [
+      {
+        "Category": "NationalId",
+        "Pattern": "\\bemp-\\d{6}\\b"
+      }
+    ]
   }
 }
 ```
@@ -76,6 +90,12 @@ Or bind from `appsettings.json`:
 ```csharp
 builder.Services.AddAiGuard(builder.Configuration.GetSection(AiGuardOptions.SectionName));
 ```
+
+`CustomRules` and `CustomPiiPatterns` are optional arrays, read relative to the same section and registered as
+`AddRule()` and `AddPiiPattern()` would register them. Each `CustomRules` entry needs `RuleId`, `Description`,
+`Weight` (in `[0, 1]`) and `Pattern`. Each `CustomPiiPatterns` entry needs `Category`, which must name exactly one
+`PiiCategory` flag, and `Pattern`. They have no validator, so use code for checksum-style checks. An invalid entry
+throws when `AddAiGuard` is called, and the message names its index, for example `CustomRules[1] is invalid: ...`.
 
 | Property | Default | Meaning |
 |----------|---------|---------|
